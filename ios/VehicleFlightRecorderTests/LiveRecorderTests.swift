@@ -185,6 +185,7 @@ final class LiveRecorderTests: XCTestCase {
         let archive = try await service.archive(fixture.sessionID)
         let bytes = try Data(contentsOf: archive)
         for content in ["observations.csv", "observations.jsonl", "raw/transport.jsonl",
+                        "oil_probe_results", "18DA17F1", "positive_candidate", "negative_response",
                         "timestamp_unix_ms,session_id,signal_id,module,value,unit",
                         "\"powertrain.oil.temperature\",\"18DAF110\",\"45\",\"degC\""] {
             XCTAssertNotNil(bytes.range(of: Data(content.utf8)), "Missing ZIP content: \(content)")

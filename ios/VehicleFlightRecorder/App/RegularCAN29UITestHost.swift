@@ -24,6 +24,7 @@ enum RegularCAN29Fixture {
         let setup: Set<String> = ["STPC\r", "ATD\r", "ATE0\r", "ATL0\r", "ATM0\r", "ATS1\r", "ATH1\r", "ATD0\r", "ATCAF1\r", "ATCFC1\r", "ATR1\r", "ATAT0\r", "STP34\r", "STPTO500\r", "ATSH18DB33F1\r", "STCAF0\r", "ATCRA\r", "STFA\r"]
         let end = kind == "reconnect" ? 2800 : kind == "partial" ? 350 : 750
         var cleared = false
+        var oilResponder = ""
         for step in 0...end {
             let now = Int64(step) * 100_000_000
             if (kind == "reconnect" && step == 800) || (kind == "partial" && step == 200) {
@@ -55,7 +56,16 @@ enum RegularCAN29Fixture {
                 case "0140\r" where kind == "oil_level_verification":
                     reply = "18DAF110 06 41 40 00 00 00 10\r>"
                 case "010C\r" where kind == "oil_level_verification":
-                    reply = "18DAF110 04 41 0C 00 00\r>"
+                    reply = "18DAF110 04 41 0C 00 00\r18DAF117 04 41 0C 00 00\r>"
+                case "ATSH18DA17F1\r":
+                    oilResponder = "18DAF117"
+                    reply = "OK\r>"
+                case "ATSH18DA10F1\r":
+                    oilResponder = "18DAF110"
+                    reply = "OK\r>"
+                case "223A41\r": reply = "\(oilResponder) 05 62 3A 41 1C 10\r>"
+                case "223A48\r": reply = "\(oilResponder) 05 62 3A 48 08 E1\r>"
+                case "220202\r": reply = "\(oilResponder) 03 7F 22 31\r>"
                 case "010F\r": reply = "18DAF110 03 41 0F 45\r>"
                 case "015C\r": reply = "18DAF110 03 41 5C 55\r>"
                 case "0100\r" where kind == "standard_fault_context":

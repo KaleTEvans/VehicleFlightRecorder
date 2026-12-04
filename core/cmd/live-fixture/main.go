@@ -32,11 +32,14 @@ func run() error {
 	if e != nil {
 		return e
 	}
-	valid := map[string]bool{"healthy": true, "reconnect": true, "malformed": true, "unsupported": true, "timeout": true, "no_data": true, "recovery": true, "handoff_retained": true, "handoff_unknown": true, "handoff_timeout": true, "physical_cadence": true, "fault_context_cadence": true}
+	valid := map[string]bool{"healthy": true, "reconnect": true, "malformed": true, "unsupported": true, "timeout": true, "no_data": true, "recovery": true, "handoff_retained": true, "handoff_unknown": true, "handoff_timeout": true, "physical_cadence": true, "fault_context_cadence": true, "oil_nonzero_rpm": true}
 	if !valid[*scenario] {
 		return fmt.Errorf("unknown scripted scenario")
 	}
 	optionValues := map[string]string{"origin": "scripted-fixture", "operating_state": "stationary_running", "workload": *workload, "reference_note": "Unmeasured scripted transcript; no physical reference comparison"}
+	if *workload == obd.OilVerificationWorkload {
+		optionValues["operating_state"] = "ignition_on_engine_off"
+	}
 	if *profile != "" {
 		switch *profile {
 		case "can11":
@@ -114,6 +117,12 @@ func run() error {
 		replies["0123\r"] = "7E8 04 41 23 04 00\r>"
 	}
 	if *workload == obd.OilVerificationWorkload {
+		replies["010C\r"] = "18DAF110 04 41 0C 00 00\r18DAF117 04 41 0C 00 00\r>"
+		if *scenario == "oil_nonzero_rpm" {
+			replies["010C\r"] = "18DAF110 04 41 0C 00 00\r18DAF117 04 41 0C 0C 80\r>"
+		}
+		replies["ATSH18DA17F1\r"] = "OK\r>"
+		replies["ATSH18DA10F1\r"] = "OK\r>"
 		replies["0100\r"] = "7E8 06 41 00 08 12 00 01\r>"
 		replies["0120\r"] = "7E8 06 41 20 00 00 00 01\r>"
 		replies["0140\r"] = "7E8 06 41 40 00 00 00 10\r>"
@@ -141,6 +150,7 @@ func run() error {
 	timedOut := false
 	offline := false
 	var nextFixtureTick int64
+	var oilResponder string
 	duration := int64(210_000_000_000)
 	if *scenario == "fault_context_cadence" {
 		duration = 600_100_000_000
@@ -184,6 +194,23 @@ func run() error {
 			continue
 		}
 		response, ok := replies[string(command)]
+		if *workload == obd.OilVerificationWorkload {
+			switch string(command) {
+			case "ATSH18DA17F1\r":
+				oilResponder = "18DAF117"
+			case "ATSH18DA10F1\r":
+				oilResponder = "18DAF110"
+			case "223A41\r":
+				response, ok = oilResponder+" 05 62 3A 41 1C 10\r>", true
+			case "223A48\r":
+				response, ok = oilResponder+" 05 62 3A 48 08 E1\r>", true
+			case "220202\r":
+				response, ok = oilResponder+" 03 7F 22 31\r>", true
+				if oilResponder == "18DAF110" {
+					response = "NO DATA\r>"
+				}
+			}
+		}
 		if string(command) == "0100\r" {
 			supportAttempts++
 			if (*scenario == "no_data" && *workload != obd.ExpandedWorkload) || (*scenario == "recovery" && supportAttempts == 1) {

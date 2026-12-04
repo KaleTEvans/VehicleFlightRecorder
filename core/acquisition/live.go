@@ -93,6 +93,9 @@ func NewLive(anchorMS int64, specs []Schedule, config LiveConfiguration) (*Sched
 		return nil, err
 	}
 	s.live = true
+	if config.Workload == obd.OilVerificationWorkload && config.OperatingState == "ignition_on_engine_off" {
+		s.oilProbes = obd.OilProbes()
+	}
 	s.initSteps = steps
 	s.maxTransactions = 2048
 	s.maxRaw = 2 << 20
@@ -132,6 +135,9 @@ func NewLive(anchorMS int64, specs []Schedule, config LiveConfiguration) (*Sched
 	return s, nil
 }
 func (s *Scheduler) lookup(key string) (obd.Definition, error) {
+	if probe, ok := s.oilProbeFor(key); ok {
+		return obd.Definition{Key: key, Command: probe.Command}, nil
+	}
 	if s.faultQueries != nil {
 		if command, ok := obd.FaultQuery(key).Command(); ok {
 			return obd.Definition{Key: key, Command: command}, nil

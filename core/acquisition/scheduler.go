@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"vehicleflightrecorder.local/core/obd"
 )
 
@@ -94,6 +95,7 @@ type FaultResult struct {
 }
 
 type Report struct {
+	OilResults    []OilProbeResult   `json:"oil_probe_results,omitempty"`
 	FaultResults  []FaultResult      `json:"fault_results,omitempty"`
 	Configuration *LiveConfiguration `json:"configuration,omitempty"`
 	Version       int                `json:"report_version"`
@@ -127,6 +129,8 @@ type Work struct {
 	Bytes      []byte
 }
 type Scheduler struct {
+	oilProbes                                            []obd.OilProbe
+	oilIndex                                             int
 	fastStreak                                           int
 	faultQueries                                         []obd.FaultQuery
 	faultIndex                                           int
@@ -260,6 +264,9 @@ func (s *Scheduler) poll(now int64, rpmRecovery bool) (*Work, error) {
 	}
 	if s.settling || s.report.State != "ready" || now < s.nextSend {
 		return nil, nil
+	}
+	if s.oilProbeReady() {
+		return s.admitOneShot(now, s.oilProbes[s.oilIndex].Key)
 	}
 	if s.faultQueries != nil && s.Initialized() {
 		if s.FaultScanComplete() {
@@ -477,6 +484,11 @@ func (s *Scheduler) finish(now int64, outcome string) {
 	if s.faultQueries != nil && s.faultIndex < len(s.faultQueries) && tx.Key == string(s.faultQueries[s.faultIndex]) {
 		s.faultIndex++
 	}
+	probe, oilStep := s.oilProbeFor(tx.Key)
+	if oilStep {
+		s.recordOilProbe(tx, probe, outcome)
+		s.oilIndex++
+	}
 	tx.Outcome = outcome
 	for i := range s.entries {
 		if s.entries[i].spec.Key != tx.Key {
@@ -522,10 +534,18 @@ func (s *Scheduler) finish(now int64, outcome string) {
 		s.nextSend = now + Second/2
 		if s.report.Configuration.Workload == obd.OilVerificationWorkload {
 			switch outcome {
-			case "timeout", "protocol_error", "write_rejected", "no_data", "adapter_error":
+			case "timeout", "protocol_error", "write_rejected", "adapter_error":
 				s.report.State = "blocked"
 				s.issue("oil_verification_communication_interrupted")
 				return
+			}
+			if outcome == "no_data" && !oilStep {
+				s.report.State = "blocked"
+				s.issue("oil_verification_communication_interrupted")
+				return
+			}
+			if oilStep {
+				s.nextSend = now + Second
 			}
 			if outcome == "partial" {
 				for _, status := range tx.AdapterStatus {
@@ -663,6 +683,18 @@ func (s *Scheduler) Receive(generation int, now int64, data []byte) error {
 		return fmt.Errorf("response before completed write")
 	}
 	tx := &s.report.Transactions[s.active]
+	if probe, ok := s.oilProbeFor(tx.Key); ok {
+		reply, err := probe.Parse(frames[0])
+		outcome := reply.Status
+		if strings.HasPrefix(outcome, "positive_") {
+			outcome = "ok"
+		}
+		if reply.NRC == "78" {
+			outcome = "protocol_error"
+		}
+		s.finish(now, outcome)
+		return err
+	}
 	if s.live && obd.IsInitialization(tx.Key) {
 		value, err := obd.ParseInitialization(tx.Key, frames[0])
 		if err != nil {

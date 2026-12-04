@@ -113,7 +113,7 @@ struct TransportDebugView: View {
                     .onChange(of: operatingState) { _, _ in oilIdleCleared = false }
                     if isOilVerification {
                         Text("CAN 29-bit · Start with ignition on and engine off. Capture ends after 75 seconds including setup, or on communication loss. For settling, record the time after shutdown in the notes.").font(.caption)
-                        Text("Oil height, oil volume and ECU measurement validity are unavailable. The 2.9L diagnostic definitions are unverified. Oil temperature is read only if advertised.").font(.caption)
+                        Text("Engine-off captures save experimental oil volume, height and sump temperature replies in the ZIP when both candidate engine responders report zero RPM. Candidate replies do not establish physical oil level.").font(.caption)
                         if operatingState == "stationary_running" {
                             Toggle("Physical oil level and condition established as safe", isOn: $oilIdleCleared)
                                 .disabled(model.live?.active == true)

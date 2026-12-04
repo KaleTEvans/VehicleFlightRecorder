@@ -470,7 +470,7 @@ def test_fault_context_keeps_five_signals_fresh_together_at_observed_link_timing
     assert len(inventory(path)["adapter_voltage"]) == 1
 
 
-@pytest.mark.parametrize("scenario", ["healthy", "timeout", "no_data", "malformed"])
+@pytest.mark.parametrize("scenario", ["healthy", "timeout", "no_data", "malformed", "oil_nonzero_rpm"])
 def test_oil_verification_keeps_read_only_evidence(live_exports, tmp_path, scenario):
     binary = live_exports["healthy"].parent.parent / "live-fixture"
     run = subprocess.run([str(binary), "--output", str(tmp_path / scenario),
@@ -480,13 +480,22 @@ def test_oil_verification_keeps_read_only_evidence(live_exports, tmp_path, scena
     assert load_session(path)["state"] == "complete"
     report = json.loads((path / "capability.json").read_text())
     evidence = [tx for tx in report["transactions"] if not tx["key"].startswith("init")]
+    from vehicle_flight_recorder.oil_probe import COMMANDS
     assert {tx["key"] for tx in evidence} <= {
         "support", "support20", "support40", "rpm", "oil_temperature",
         "coolant", "intake_temperature", "adapter_voltage",
-    }
+    } | set(COMMANDS)
     if scenario == "healthy":
+        probes = report["oil_probe_results"]
+        assert [row["candidate_value"] for row in probes] == [7184, 71.03125, None] * 2
+        assert [row["status"] for row in probes] == [
+            "positive_candidate", "positive_candidate", "negative_response",
+            "positive_candidate", "positive_candidate", "no_data",
+        ]
+        assert [row["request_can"] for row in probes] == ["18DA17F1"] * 3 + ["18DA10F1"] * 3
+        assert [tx["key"] for tx in evidence if tx["key"] in COMMANDS] == list(COMMANDS)
         oil = [row for row in report["observations"] if row["signal_id"] == "powertrain.oil.temperature"]
-        assert len(oil) >= 6
+        assert len(oil) >= 5
         assert {row["value"] for row in oil} == {45}
         assert all(row["measurement_unix_ms"] is None for row in oil)
         assert len({row["transaction_id"] for row in oil}) == len(oil)
@@ -507,6 +516,10 @@ def test_oil_verification_keeps_read_only_evidence(live_exports, tmp_path, scena
         derived.write_text(derived.read_text().replace("powertrain.oil.temperature", "unexpected"))
         with pytest.raises(ValidationError, match="oil CSV differs"):
             load_session(path)
+    elif scenario == "oil_nonzero_rpm":
+        assert not any(tx["key"] in COMMANDS for tx in evidence)
+        assert "oil_probe_results" not in report
+        assert report["duration_ns"] == 75 * 10**9
     else:
         assert evidence[-1]["outcome"] == ("partial" if scenario == "malformed" else scenario)
         assert report["duration_ns"] < 75 * 10**9

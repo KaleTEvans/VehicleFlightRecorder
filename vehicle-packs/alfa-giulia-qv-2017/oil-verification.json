@@ -1,6 +1,11 @@
 {
   "vehicle": "2017 Alfa Romeo Giulia Quadrifoglio 2.9L V6",
-  "live_enhanced_requests": [],
+  "live_enhanced_requests": ["223A41", "223A48", "220202"],
+  "live_probe_policy": "One attempt per target and identifier, ignition on engine off, experimental",
+  "candidate_targets": [
+    {"request": "18DA17F1", "response": "18DAF117", "possible_module": "ECM2", "basis": "Parked captures and earlier bank 2 trim responses"},
+    {"request": "18DA10F1", "response": "18DAF110", "possible_module": "ECM1", "basis": "Parked captures and earlier bank 1 trim responses"}
+  ],
   "ecu_topology": {
     "modules": ["Bosch MED17.3.5 Primary, cylinders 1–3", "Bosch MED17.3.5 Secondary, cylinders 4–6"],
     "source": "https://www.multiecuscan.net/supportedvehicleslist.aspx",
@@ -10,6 +15,8 @@
   },
   "lead_source": "https://www.stage1.hr/can2ip_v2_en.html",
   "leads": {
+    "3A41": {"parameter": "Calculated oil volume", "positive_data_bytes": 2, "offset_bytes": 0, "width_bytes": 2, "divisor": 1, "bias": 0, "unit": "mL", "confidence": "experimental", "source": "https://pelican.clutch.engineering/cars/alfa-romeo/giulia/parameters"},
+    "3A48": {"parameter": "Raw oil level", "positive_data_bytes": 2, "offset_bytes": 0, "width_bytes": 2, "divisor": 32, "bias": 0, "unit": "mm", "confidence": "experimental", "source": "https://pelican.clutch.engineering/cars/alfa-romeo/giulia/parameters"},
     "0202": {"parameter": "Oil sump temperature", "positive_data_bytes": 4, "offset_bytes": 2, "width_bytes": 2, "divisor": 10, "bias": -40, "unit": "degC", "confidence": "unverified_for_2_9"},
     "0205": {"parameter": "Oil pressure", "positive_data_bytes": 4, "offset_bytes": 3, "width_bytes": 1, "divisor": 10, "bias": 0, "unit": "bar", "confidence": "unverified_for_2_9"},
     "0206": {"parameter": "Raw oil level", "positive_data_bytes": 4, "offset_bytes": 2, "width_bytes": 2, "divisor": 10, "bias": 0, "unit": "mm", "confidence": "unverified_for_2_9"},

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 from .faults import FAULT_COMMANDS, fault_responses
+from .oil_probe import COMMANDS as OIL_PROBE_COMMANDS, replay as replay_oil_probe
 from .session import ValidationError, _decode, _integer
 
 COMMANDS = {"support": b"0100\r", "rpm": b"010C\r", "coolant": b"0105\r", "adapter_voltage": b"STVR\r"}
@@ -231,7 +232,7 @@ def _validate_acquisition(path, *, allow_incomplete=False):
     version = report.get('report_version') if isinstance(report, dict) else None
     require(type(version) is int and version in (1, 2), 'unsupported version')
     live = version == 2
-    fields({key: value for key, value in report.items() if key != "fault_results"}, "report_version kind source protocol_profile catalog_version anchor_unix_ms duration_ns generation state vehicle_identity reference_comparison schedule raw transactions observations capabilities statistics issues" + (' configuration' if live else ''))
+    fields({key: value for key, value in report.items() if key not in {"fault_results", "oil_probe_results"}}, "report_version kind source protocol_profile catalog_version anchor_unix_ms duration_ns generation state vehicle_identity reference_comparison schedule raw transactions observations capabilities statistics issues" + (' configuration' if live else ''))
     commands = LIVE_COMMANDS if live else COMMANDS
     handoff = live and isinstance(report.get('configuration'),dict) and report['configuration'].get('workload')=='adapter_handoff'
     can29 = live and report['protocol_profile']=='can29-normal-fixed-single-frame-headers-pci'
@@ -288,6 +289,10 @@ def _validate_acquisition(path, *, allow_incomplete=False):
     discovery = live and config['workload'] == 'standard_pid_discovery'
     fault_scan = live and config['workload'] == 'standard_fault_scan'
     require(fault_scan or "fault_results" not in report, "unexpected fault scan evidence")
+    oil_probe_enabled = oil_verification and config['operating_state'] == 'ignition_on_engine_off'
+    require(oil_probe_enabled or "oil_probe_results" not in report, "unexpected oil probe evidence")
+    if oil_probe_enabled:
+        commands = commands | OIL_PROBE_COMMANDS
     if fault_scan:
         commands = commands | FAULT_COMMANDS
         require(generation == 1 and len(config['connections']) <= 1, 'fault scan crosses connections')
@@ -296,7 +301,7 @@ def _validate_acquisition(path, *, allow_incomplete=False):
         commands = commands | DISCOVERY_COMMANDS
         require(generation == 1 and len(config['connections']) <= 1, 'discovery pass crosses connections')
         require(not report['observations'] and not report['capabilities'] and not report['statistics'], 'discovery must retain raw replies without claiming measurements')
-    for key, maximum in [('schedule', 280 if discovery else 40 if expanded or diagnostic_recording or fault_context else 32 if live else 16), ('raw', 16384 if live else 4096), ('transactions', 2048 if live else 512), ('observations', 8192 if live else 2048), ('capabilities', 512 if can29 or expanded or diagnostic_recording or fault_context else 32), ('statistics', 512 if can29 or expanded or diagnostic_recording or fault_context else 32), ('issues', 1024)]:
+    for key, maximum in [('schedule', 280 if discovery else 40 if expanded or diagnostic_recording or fault_context or oil_probe_enabled else 32 if live else 16), ('raw', 16384 if live else 4096), ('transactions', 2048 if live else 512), ('observations', 8192 if live else 2048), ('capabilities', 512 if can29 or expanded or diagnostic_recording or fault_context else 32), ('statistics', 512 if can29 or expanded or diagnostic_recording or fault_context else 32), ('issues', 1024)]:
         require(isinstance(report[key], list) and len(report[key]) <= maximum, f"invalid {key} budget")
     require(all(isinstance(issue, str) for issue in report['issues']), "invalid issues")
     schedule = {}
@@ -312,7 +317,11 @@ def _validate_acquisition(path, *, allow_incomplete=False):
     if live:
         require(list(schedule)[:len(init_steps)] == list(init_steps), 'missing/reordered initialization configuration')
         selected = set(schedule)-set(init_steps) if discovery or fault_scan else {'combined': {'support', 'rpm', 'coolant', 'adapter_voltage'}, 'standard_expanded': {'support','rpm','coolant','adapter_voltage'} | set(EXPANDED_SCHEDULE), 'standard_diagnostic_recording': {'support','rpm','coolant','adapter_voltage'} | set(DIAGNOSTIC_RECORDING_SCHEDULE), 'standard_fault_context': set(FAULT_CONTEXT_SCHEDULE), 'oil_level_verification': set(oil_schedule), 'rpm_only': {'support', 'rpm'}, 'coolant_only': {'support', 'coolant'}, 'voltage_only': {'adapter_voltage'}, 'discovery_diagnostic': {'support', 'rpm', 'coolant', 'adapter_voltage', 'can_status'}, 'can29_diagnostic': {'support','rpm','coolant','adapter_voltage','can_status'}, 'adapter_handoff': set()}[config['workload']]
-        require(set(schedule)-set(init_steps) == selected, 'workload/configuration mismatch')
+        oil_steps = [key for key in schedule if key in OIL_PROBE_COMMANDS]
+        require(oil_steps == list(OIL_PROBE_COMMANDS)[:len(oil_steps)], 'oil probe schedule order')
+        require(all(schedule[key] == dict(key=key, interval_ns=60*10**9, timeout_ns=2*10**9, priority=0)
+                    for key in oil_steps), 'oil probe schedule specification')
+        require(set(schedule)-set(init_steps)-set(oil_steps) == selected, 'workload/configuration mismatch')
         require(all(schedule[k] == dict(key=k, interval_ns=60*10**9, timeout_ns=2*10**9, priority=0) for k in init_steps), 'initialization schedule')
         if discovery or fault_scan:
             one_shot_commands = FAULT_COMMANDS if fault_scan else DISCOVERY_COMMANDS
@@ -393,12 +402,50 @@ def _validate_acquisition(path, *, allow_incomplete=False):
             accepted_rows = [row for row, _ in rows if row['kind'] == 'accepted']
             require(accepted == commands[tx['key']] and accepted_rows[-1]['monotonic_ns'] == tx['sent_ns'], "send time lacks full acceptance evidence")
         received_rows = [(row, data) for row, data in rows if row['kind'] == 'received']
-        expected_values[id] = {} if tx['key'] in DISCOVERY_COMMANDS or tx['key'] in FAULT_COMMANDS else replay_values(tx['key'], b''.join(data for _, data in received_rows), can29)
+        expected_values[id] = {} if tx['key'] in DISCOVERY_COMMANDS or tx['key'] in FAULT_COMMANDS or tx['key'] in OIL_PROBE_COMMANDS else replay_values(tx['key'], b''.join(data for _, data in received_rows), can29)
         if tx['outcome'] in {'ok', 'partial'}:
             require(tx['sent_ns'] is not None and received_rows, "success lacks response provenance")
             require(max(row['sequence'] for row, _ in rows if row['kind'] == 'accepted') < received_rows[0][0]['sequence'], "response predates completed write")
+    if oil_probe_enabled:
+        oil_results = []
+        oil_keys = []
+        last_rpm = None
+        previous_oil = None
+        for tx in txs.values():
+            key = tx['key']
+            if key == 'rpm':
+                last_rpm = tx
+            if key not in OIL_PROBE_COMMANDS:
+                require(previous_oil is None or previous_oil['key'] == 'oil_header_restore',
+                        'functional traffic during physical addressing')
+                continue
+            if previous_oil is not None:
+                require(previous_oil['outcome'] in {'ok', 'negative_response', 'no_data'} and
+                        tx['start_ns'] >= previous_oil['end_ns'] + 10**9, 'oil probe pacing or failed exchange')
+            else:
+                require(last_rpm is not None and last_rpm['outcome'] == 'ok' and
+                        last_rpm['generation'] == tx['generation'] and
+                        tx['start_ns'] - last_rpm['end_ns'] <= 5*10**9, 'oil probe lacks fresh RPM')
+                rpm = expected_values[last_rpm['id']]
+                require({'18DAF110', '18DAF117'} <= set(rpm) and all(value == 0 for value in rpm.values()),
+                        'oil probe lacks engine-off evidence')
+            previous_oil = tx
+            oil_keys.append(key)
+            received = [(row, data) for row, data in raw_by_tx[tx['id']] if row['kind'] == 'received']
+            if key.startswith('oil_header_'):
+                if tx['outcome'] == 'ok':
+                    require(b''.join(data for _, data in received).strip() == b'OK\r>',
+                            'oil probe header lacks acknowledgement')
+            elif tx['outcome'] != 'pending':
+                row = replay_oil_probe(tx, received, anchor)
+                if tx['outcome'] in {'ok', 'negative_response', 'no_data'}:
+                    require((row['status'].startswith('positive_') and tx['outcome'] == 'ok') or
+                            row['status'] == tx['outcome'], 'oil probe outcome differs from raw evidence')
+                oil_results.append(row)
+        require(oil_keys == oil_steps, 'oil probe schedule differs from captured requests')
+        require(report.get('oil_probe_results', []) == oil_results, 'oil probe results differ from raw evidence')
     for tx in report['transactions']:
-        if tx['key'] == 'can_status' and tx['outcome'] == 'ok':
+        if tx['key'] == 'can_status'  and tx['outcome'] == 'ok':
             frame = b''.join(data for row, data in raw_by_tx[tx['id']] if row['kind'] == 'received')
             require(len(frame) <= 256 and frame.endswith(b'>') and frame.count(b'>') == 1, 'CAN status frame')
             try: lines = [x.strip() for x in frame[:-1].decode('ascii').replace('\n', '\r').split('\r') if x.strip() and ''.join(x.upper().split()) != 'ATCS']
@@ -449,6 +496,8 @@ def _validate_acquisition(path, *, allow_incomplete=False):
             else:
                 require(positions[gen] == len(init_steps), 'measurement requested before setup verification')
                 key = tx['key']
+                if key in OIL_PROBE_COMMANDS:
+                    continue
                 if fault_scan:
                     discovery_keys.append(key)
                     continue

@@ -40,6 +40,7 @@ struct LiveSessionInfo: Codable {
     var protocolTitle: String { StationaryProtocol.title(protocolProfile) }
     var workloadTitle: String {
         switch workload {
+        case "oil_level_verification": return "Experimental oil level verification"
         case "rpm_only": return "RPM only"
         case "standard_pid_discovery": return "Standard PID discovery"
         case "standard_fault_scan": return "Standard fault scan"
@@ -57,6 +58,7 @@ struct LiveSessionInfo: Codable {
     }
     var requestedReadings: String {
         switch workload {
+        case "oil_level_verification": return "Advertised oil temperature, RPM, coolant and intake temperature, plus adapter voltage"
         case "rpm_only": return "Engine RPM"
         case "standard_pid_discovery": return "One read per advertised standard PID"
         case "standard_fault_scan": return "Emissions fault codes, monitor status and freeze-frame data"
@@ -73,6 +75,7 @@ struct LiveSessionInfo: Codable {
     }
     var operatingStateTitle: String {
         switch operatingState {
+        case "shutdown_settling": return "Shutdown / settling"
         case "stationary_running": return "Engine running / stationary"
         case "ignition_on_engine_off": return "Ignition on / engine off"
         default: return "Unknown (\(operatingState))"

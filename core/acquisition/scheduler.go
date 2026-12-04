@@ -509,7 +509,7 @@ func (s *Scheduler) finish(now int64, outcome string) {
 			if config.PollingPolicy == DiagnosticPollingPolicy && isFastDiagnosticSignal(tx.Key) {
 				e.due = tx.StartNS + delay
 			}
-			if config.Workload == obd.FaultContextWorkload && obd.IsSupportRequest(tx.Key) {
+			if (config.Workload == obd.FaultContextWorkload || config.Workload == obd.OilVerificationWorkload) && obd.IsSupportRequest(tx.Key) {
 				// One successful bitmap read per connection. Reconnect resets
 				// the deadlines and clears all advertised capabilities.
 				e.due = now + config.MaximumDurationNS
@@ -520,6 +520,23 @@ func (s *Scheduler) finish(now int64, outcome string) {
 	s.nextSend = now + Second/10
 	if s.live {
 		s.nextSend = now + Second/2
+		if s.report.Configuration.Workload == obd.OilVerificationWorkload {
+			switch outcome {
+			case "timeout", "protocol_error", "write_rejected", "no_data", "adapter_error":
+				s.report.State = "blocked"
+				s.issue("oil_verification_communication_interrupted")
+				return
+			}
+			if outcome == "partial" {
+				for _, status := range tx.AdapterStatus {
+					if status != "SEARCHING..." {
+						s.report.State = "blocked"
+						s.issue("oil_verification_communication_interrupted")
+						return
+					}
+				}
+			}
+		}
 		if obd.IsInitialization(tx.Key) && outcome != "ok" {
 			if tx.Key == "init_close" && outcome == "protocol_error" && s.report.Configuration.StartupSyncVersion == StartupSyncVersion && len(tx.AdapterStatus) == 1 && tx.AdapterStatus[0] == "STOPPED" && s.stoppedRetries < 2 {
 				s.stoppedRetries++
@@ -567,7 +584,7 @@ func (s *Scheduler) Tick(now int64) error {
 		idx := s.active
 		tx := s.report.Transactions[idx]
 		s.finish(now, "timeout")
-		if s.live && obd.IsInitialization(tx.Key) {
+		if s.live && (obd.IsInitialization(tx.Key) || s.report.Configuration.Workload == obd.OilVerificationWorkload) {
 			s.report.State = "blocked"
 			return nil
 		}
@@ -734,6 +751,8 @@ func (s *Scheduler) Receive(generation int, now int64, data []byte) error {
 					applySupport = s.capabilities.ApplyExpandedSupport
 				case obd.DiagnosticRecordingWorkload:
 					applySupport = s.capabilities.ApplyDiagnosticRecordingSupport
+				case obd.OilVerificationWorkload:
+					applySupport = s.capabilities.ApplyOilVerificationSupport
 				case obd.FaultContextWorkload:
 					applySupport = s.capabilities.ApplyFaultContextSupport
 				}

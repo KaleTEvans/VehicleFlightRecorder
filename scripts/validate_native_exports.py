@@ -29,6 +29,8 @@ for archive in archives:
     with zipfile.ZipFile(archive) as source:
         metadata = json.loads(source.read('session.json'))
         layout = expected | ({'capability.json'} if metadata['schema_version'] == 2 else set())
+        if metadata.get('live', {}).get('workload') == 'oil_level_verification':
+            layout.add('observations.csv')
         if set(source.namelist()) != layout or len(source.namelist()) != len(layout) or source.testzip() is not None:
             raise SystemExit(f'Invalid native ZIP layout/integrity: {archive}')
         source.extractall(destination)
@@ -55,6 +57,9 @@ for archive in archives:
             reconstruct(destination,summary['incidents'][0]['incident_id'])
             automatic_cases.add('reconnect' if report['generation']==2 else 'running')
         else: raise SystemExit('Invalid native automatic origin')
+    elif metadata['schema_version'] == 2 and metadata['live']['workload'] == 'oil_level_verification':
+        if 'powertrain.oil.temperature' not in summary['signal_coverage'] or summary['incident_count']:
+            raise SystemExit('Missing native oil temperature evidence or unexpected incident')
     elif metadata['schema_version'] == 2 and metadata['live']['workload'] == 'adapter_handoff':
         report=json.loads((destination/'capability.json').read_text())
         if summary['observation_count'] or summary['incident_count'] or report['protocol_profile']!='adapter-state-only' or report['configuration']['selected_protocol']!='unmodified-adapter-state':

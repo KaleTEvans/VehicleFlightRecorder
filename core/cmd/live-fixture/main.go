@@ -22,7 +22,7 @@ func main() {
 func run() error {
 	output := flag.String("output", "", "new session parent directory")
 	scenario := flag.String("scenario", "healthy", "healthy, reconnect, malformed, unsupported, timeout, no_data, recovery")
-	workload := flag.String("workload", "combined", "combined, standard_expanded, rpm_only, coolant_only, voltage_only, discovery_diagnostic, can29_diagnostic, adapter_handoff")
+	workload := flag.String("workload", "combined", "combined, standard_expanded, oil_level_verification, rpm_only, coolant_only, voltage_only, discovery_diagnostic, can29_diagnostic, adapter_handoff")
 	profile := flag.String("profile", "", "optional regular-workload protocol: can11 or can29")
 	flag.Parse()
 	if *output == "" {
@@ -113,6 +113,13 @@ func run() error {
 		replies["0111\r"] = "7E8 03 41 11 33\r>"
 		replies["0123\r"] = "7E8 04 41 23 04 00\r>"
 	}
+	if *workload == obd.OilVerificationWorkload {
+		replies["0100\r"] = "7E8 06 41 00 08 12 00 01\r>"
+		replies["0120\r"] = "7E8 06 41 20 00 00 00 01\r>"
+		replies["0140\r"] = "7E8 06 41 40 00 00 00 10\r>"
+		replies["010F\r"] = "7E8 03 41 0F 45\r>"
+		replies["015C\r"] = "7E8 03 41 5C 55\r>"
+	}
 	if *workload == obd.FaultScanWorkload {
 		replies["0101\r"] = "7E8 06 41 01 81 07 02 01\r>"
 		replies["03\r"] = "7E8 04 43 01 01 33\r7E9 02 43 00\r>"
@@ -158,7 +165,7 @@ func run() error {
 			}
 			offline = false
 		}
-		if now == 80000000000 && *workload != obd.DiscoveryWorkload && *workload != obd.FaultScanWorkload && *workload != "discovery_diagnostic" && *workload != "can29_diagnostic" && *workload != "adapter_handoff" {
+		if now == 80000000000 && *workload != obd.OilVerificationWorkload && *workload != obd.DiscoveryWorkload && *workload != obd.FaultScanWorkload && *workload != "discovery_diagnostic" && *workload != "can29_diagnostic" && *workload != "adapter_handoff" {
 			if _, e = l.Mark("Scripted manual evidence", base+now); e != nil {
 				return e
 			}
@@ -200,8 +207,10 @@ func run() error {
 		}
 		if *scenario == "timeout" && string(command) == "010C\r" && !timedOut {
 			timedOut = true
-			lateAt = now + 2100000000
-			late = []byte(response)
+			if *workload != obd.OilVerificationWorkload {
+				lateAt = now + 2100000000
+				late = []byte(response)
+			}
 			continue
 		}
 		replyDelay := int64(0)

@@ -66,6 +66,7 @@ struct LiveSnapshot: Decodable {
     let workload: String?
     let endReason: String?
     let faultScan: LiveFaultScan?
+    let oilResponseHex: String?
     var isPIDDiscovery: Bool { workload == "standard_pid_discovery" }
     let protocolProfile: String?
     let generation: Int?

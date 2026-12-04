@@ -468,3 +468,46 @@ def test_fault_context_keeps_five_signals_fresh_together_at_observed_link_timing
         assert median(gaps) < 7
         assert max(gaps) < 8.5
     assert len(inventory(path)["adapter_voltage"]) == 1
+
+
+@pytest.mark.parametrize("scenario", ["healthy", "timeout", "no_data", "malformed"])
+def test_oil_verification_keeps_read_only_evidence(live_exports, tmp_path, scenario):
+    binary = live_exports["healthy"].parent.parent / "live-fixture"
+    run = subprocess.run([str(binary), "--output", str(tmp_path / scenario),
+                          "--workload", "oil_level_verification", "--profile", "can29",
+                          "--scenario", scenario], check=True, capture_output=True, text=True)
+    path = Path(run.stdout.strip())
+    assert load_session(path)["state"] == "complete"
+    report = json.loads((path / "capability.json").read_text())
+    evidence = [tx for tx in report["transactions"] if not tx["key"].startswith("init")]
+    assert {tx["key"] for tx in evidence} <= {
+        "support", "support20", "support40", "rpm", "oil_temperature",
+        "coolant", "intake_temperature", "adapter_voltage",
+    }
+    if scenario == "healthy":
+        oil = [row for row in report["observations"] if row["signal_id"] == "powertrain.oil.temperature"]
+        assert len(oil) >= 6
+        assert {row["value"] for row in oil} == {45}
+        assert all(row["measurement_unix_ms"] is None for row in oil)
+        assert len({row["transaction_id"] for row in oil}) == len(oil)
+        assert report["duration_ns"] == 75 * 10**9
+        import csv
+        columns = ["timestamp_unix_ms", "session_id", "signal_id", "module", "value", "unit",
+                   "quality", "transaction_id", "receive_ns", "measurement_unix_ms"]
+        original = (path / "observations.jsonl").read_text().splitlines()
+        derived = path / "observations.csv"
+        with derived.open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(columns)
+            for line in original:
+                row = json.loads(line)
+                values = {**row, **row["provenance"]}
+                writer.writerow([values[key] for key in columns])
+        assert load_session(path)["state"] == "complete"
+        derived.write_text(derived.read_text().replace("powertrain.oil.temperature", "unexpected"))
+        with pytest.raises(ValidationError, match="oil CSV differs"):
+            load_session(path)
+    else:
+        assert evidence[-1]["outcome"] == ("partial" if scenario == "malformed" else scenario)
+        assert report["duration_ns"] < 75 * 10**9
+        assert "oil_verification_communication_interrupted" in report["issues"]

@@ -58,7 +58,7 @@ func NewLive(anchorMS int64, specs []Schedule, config LiveConfiguration) (*Sched
 			return nil, fmt.Errorf("CAN29 diagnostic requires CAN29")
 		}
 		expected = obd.CAN29InitializationVersion
-	case "combined", "rpm_only", "coolant_only", "voltage_only", obd.ExpandedWorkload, obd.DiscoveryWorkload, obd.DiagnosticRecordingWorkload, obd.FaultScanWorkload, obd.FaultContextWorkload:
+	case "combined", "rpm_only", "coolant_only", "voltage_only", obd.ExpandedWorkload, obd.DiscoveryWorkload, obd.DiagnosticRecordingWorkload, obd.FaultScanWorkload, obd.FaultContextWorkload, obd.OilVerificationWorkload:
 		if can29 {
 			expected = obd.CAN29RuntimeInitializationVersion
 		}
@@ -70,6 +70,12 @@ func NewLive(anchorMS int64, specs []Schedule, config LiveConfiguration) (*Sched
 	}
 	expanded := config.Workload == obd.ExpandedWorkload || config.Workload == obd.DiagnosticRecordingWorkload
 	for _, spec := range specs {
+		if config.Workload == obd.OilVerificationWorkload {
+			if !can29 || !obd.OilVerificationRequest(spec.Key) {
+				return nil, fmt.Errorf("unrequested oil verification command or profile")
+			}
+			continue
+		}
 		if config.Workload == obd.FaultContextWorkload {
 			if !obd.FaultContextRequest(spec.Key) {
 				return nil, fmt.Errorf("unrequested fault-context command")

@@ -78,7 +78,7 @@ func NewLiveRecorder(root, options string, wallMS, nativeNS int64) (result *Live
 	if config.StartOrigin == "manual" && config.PolicyVersion != "" {
 		return nil, fmt.Errorf("manual session cannot declare automatic policy")
 	}
-	regular := config.Workload == "combined" || config.Workload == "rpm_only" || config.Workload == "coolant_only" || config.Workload == "voltage_only" || config.Workload == obd.ExpandedWorkload || config.Workload == obd.DiscoveryWorkload || config.Workload == obd.DiagnosticRecordingWorkload || config.Workload == obd.FaultScanWorkload || config.Workload == obd.FaultContextWorkload
+	regular := config.Workload == "combined" || config.Workload == "rpm_only" || config.Workload == "coolant_only" || config.Workload == "voltage_only" || config.Workload == obd.ExpandedWorkload || config.Workload == obd.DiscoveryWorkload || config.Workload == obd.DiagnosticRecordingWorkload || config.Workload == obd.FaultScanWorkload || config.Workload == obd.FaultContextWorkload || config.Workload == obd.OilVerificationWorkload
 	if config.ProtocolProfile != "" && (!regular || (config.ProtocolProfile != obd.Profile && config.ProtocolProfile != obd.CAN29Profile)) {
 		return nil, fmt.Errorf("explicit profile requires a regular workload and a supported fixed profile")
 	}
@@ -100,7 +100,13 @@ func NewLiveRecorder(root, options string, wallMS, nativeNS int64) (result *Live
 	if can29 {
 		profile, catalog, protocol, selectedProtocol = "generic-obd-can29-500", obd.CAN29Catalog, obd.CAN29Profile, "ISO15765-4-CAN29-500"
 	}
+	if config.Workload == obd.OilVerificationWorkload && (!can29 || config.StartOrigin != "manual" || config.OperatingState == "unknown") {
+		return nil, fmt.Errorf("oil verification requires manual parked CAN29 capture")
+	}
 	limit := liveLimitNS
+	if config.Workload == obd.OilVerificationWorkload {
+		limit = 75 * acquisition.Second
+	}
 	if config.StartOrigin == "automatic" {
 		limit = 1800 * acquisition.Second
 	}
@@ -161,6 +167,17 @@ func NewLiveRecorder(root, options string, wallMS, nativeNS int64) (result *Live
 		} {
 			specs = append(specs, acquisition.Schedule{Key: reading.key, IntervalNS: reading.seconds * acquisition.Second, TimeoutNS: 2 * acquisition.Second, Priority: reading.priority})
 		}
+	}
+	if config.Workload == obd.OilVerificationWorkload {
+		specs = append(specs,
+			acquisition.Schedule{Key: "support20", IntervalNS: 60 * acquisition.Second, TimeoutNS: 2 * acquisition.Second, Priority: 0},
+			acquisition.Schedule{Key: "support40", IntervalNS: 60 * acquisition.Second, TimeoutNS: 2 * acquisition.Second, Priority: 0},
+			acquisition.Schedule{Key: "rpm", IntervalNS: 5 * acquisition.Second, TimeoutNS: 2 * acquisition.Second, Priority: 1},
+			acquisition.Schedule{Key: "oil_temperature", IntervalNS: 10 * acquisition.Second, TimeoutNS: 2 * acquisition.Second, Priority: 2},
+			acquisition.Schedule{Key: "coolant", IntervalNS: 15 * acquisition.Second, TimeoutNS: 2 * acquisition.Second, Priority: 3},
+			acquisition.Schedule{Key: "intake_temperature", IntervalNS: 15 * acquisition.Second, TimeoutNS: 2 * acquisition.Second, Priority: 4},
+			acquisition.Schedule{Key: "adapter_voltage", IntervalNS: 30 * acquisition.Second, TimeoutNS: 2 * acquisition.Second, Priority: 5},
+		)
 	}
 	if config.Workload == obd.FaultContextWorkload {
 		specs = specs[:1]
@@ -381,6 +398,9 @@ func (l *LiveRecorder) Disconnected(generation, nativeNS int64, reason string) (
 	if err = l.event("transport_disconnected", "warning", map[string]any{"generation": generation, "reason": reason}); err != nil {
 		return err
 	}
+	if l.options.Workload == obd.OilVerificationWorkload {
+		return l.stop("oil_verification_communication_interrupted")
+	}
 	if l.options.Workload == obd.HandoffWorkload {
 		return l.stop("handoff_transport_lost")
 	}
@@ -460,6 +480,9 @@ func (l *LiveRecorder) NextCommand(nativeNS, wallMS int64) (data []byte, err err
 		}
 		if err = l.checkpoint(); err != nil {
 			return nil, l.fail(err)
+		}
+		if l.options.Workload == obd.OilVerificationWorkload && !resource {
+			return nil, l.stop("oil_verification_communication_interrupted")
 		}
 		if l.options.Workload == obd.FaultScanWorkload && !resource {
 			return nil, l.stop("fault_scan_synchronization_lost")
@@ -620,7 +643,13 @@ func (l *LiveRecorder) NativeEvent(generation, nativeNS int64, kind, detail stri
 		}
 		return l.event("transport_connected", "info", map[string]any{"generation": generation, "scope": "adapter_streams_only", "initialization": "pending"})
 	case "error":
-		return l.event("native_transport_error", "warning", map[string]any{"generation": generation, "detail": detail})
+		if err = l.event("native_transport_error", "warning", map[string]any{"generation": generation, "detail": detail}); err != nil {
+			return err
+		}
+		if l.options.Workload == obd.OilVerificationWorkload {
+			return l.stop("oil_verification_communication_interrupted")
+		}
+		return nil
 	default:
 		return fmt.Errorf("unknown native event")
 	}
@@ -728,6 +757,10 @@ func (l *LiveRecorder) Snapshot() (result string) {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	lookup := obd.Lookup
+	if l.options.Workload == obd.OilVerificationWorkload {
+		lookup = obd.LookupLive
+	}
 	for _, key := range keys {
 		o := l.cached[key]
 		quality := "valid"
@@ -735,7 +768,7 @@ func (l *LiveRecorder) Snapshot() (result string) {
 			quality = "unavailable"
 		}
 		for _, row := range l.scheduler.CapabilityRows() {
-			d, e := obd.Lookup(row.Key)
+			d, e := lookup(row.Key)
 			if e == nil && d.Signal == o.Signal && row.ECU == o.ECU && row.State == "unavailable" {
 				quality = "unavailable"
 			}
@@ -752,6 +785,30 @@ func (l *LiveRecorder) Snapshot() (result string) {
 		report := l.scheduler.Report()
 		faultScan = map[string]any{"transactions": report.Transactions, "results": report.FaultResults}
 	}
-	b, _ := json.Marshal(map[string]any{"protocol_profile": session.Live.Protocol, "state": state, "workload": l.options.Workload, "end_reason": l.endReason, "fault_scan": faultScan, "session": session, "elapsed_ms": l.elapsed / 1_000_000, "maximum_duration_ms": l.limitNS / 1_000_000, "generation": l.scheduler.Generation(), "readings": readings, "capabilities": capabilities, "initialized": l.scheduler.Initialized(), "discovery": l.scheduler.DiscoverySummary(l.elapsed), "adapter_state": l.scheduler.AdapterStateReadback(), "incidents": l.core.Incidents(), "error": l.failure, "requires_reconnect": l.reconnectNeeded, "start_origin": l.options.StartOrigin, "source": "obd-live"})
+	var oilResponseHex string
+	if l.options.Workload == obd.OilVerificationWorkload {
+		report := l.scheduler.Report()
+		for i := len(report.Transactions) - 1; i >= 0; i-- {
+			tx := report.Transactions[i]
+			if obd.IsInitialization(tx.Key) {
+				break
+			}
+			var response []byte
+			for _, ref := range tx.RawRefs {
+				row := report.Raw[ref-1]
+				if row.Kind == "received" {
+					response = append(response, row.Bytes...)
+				}
+			}
+			if len(response) > 0 {
+				if len(response) > 256 {
+					response = response[:256]
+				}
+				oilResponseHex = hex.EncodeToString(response)
+				break
+			}
+		}
+	}
+	b, _ := json.Marshal(map[string]any{"oil_response_hex": oilResponseHex, "protocol_profile": session.Live.Protocol, "state": state, "workload": l.options.Workload, "end_reason": l.endReason, "fault_scan": faultScan, "session": session, "elapsed_ms": l.elapsed / 1_000_000, "maximum_duration_ms": l.limitNS / 1_000_000, "generation": l.scheduler.Generation(), "readings": readings, "capabilities": capabilities, "initialized": l.scheduler.Initialized(), "discovery": l.scheduler.DiscoverySummary(l.elapsed), "adapter_state": l.scheduler.AdapterStateReadback(), "incidents": l.core.Incidents(), "error": l.failure, "requires_reconnect": l.reconnectNeeded, "start_origin": l.options.StartOrigin, "source": "obd-live"})
 	return string(b)
 }

@@ -171,6 +171,31 @@ final class LiveRecorderTests: XCTestCase {
         try await service.close()
     }
 
+    func testNativeOilVerificationExportsCSVAndJSONL() async throws {
+        let fixture = try RegularCAN29Fixture.make(kind: "oil_level_verification")
+        XCTAssertEqual(fixture.snapshot.state, "complete")
+        XCTAssertEqual(fixture.snapshot.endReason, "stationary_test_duration_limit")
+        XCTAssertEqual(fixture.snapshot.session?.live?.operatingStateTitle, "Ignition on / engine off")
+        let oil = fixture.snapshot.readings.first { $0.signalId == "powertrain.oil.temperature" }
+        XCTAssertEqual(oil?.value, 45)
+        XCTAssertEqual(oil?.ecu, "18DAF110")
+        XCTAssertFalse(fixture.snapshot.oilResponseHex?.isEmpty ?? true)
+
+        let service = try RecorderService(history: fixture.root)
+        let archive = try await service.archive(fixture.sessionID)
+        let bytes = try Data(contentsOf: archive)
+        for content in ["observations.csv", "observations.jsonl", "raw/transport.jsonl",
+                        "timestamp_unix_ms,session_id,signal_id,module,value,unit",
+                        "\"powertrain.oil.temperature\",\"18DAF110\",\"45\",\"degC\""] {
+            XCTAssertNotNil(bytes.range(of: Data(content.utf8)), "Missing ZIP content: \(content)")
+        }
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let output = documents.appendingPathComponent("NativeAcceptance/Exports", isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: archive, to: output.appendingPathComponent(archive.lastPathComponent))
+        try await service.close()
+    }
+
     func testNativeFaultContextRecordsAndExportsSelectedSignals() async throws {
         let result = try RegularCAN29Fixture.make(kind: "standard_fault_context")
         XCTAssertEqual(result.snapshot.state, "complete")

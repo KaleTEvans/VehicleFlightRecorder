@@ -10,6 +10,8 @@ struct TransportDebugView: View {
     @State private var operatingState = "ignition_on_engine_off"
     @State private var workload = "combined"
     @State private var reference = ""
+    @State private var oilIdleCleared = false
+    private var isOilVerification: Bool { workload == "oil_level_verification" }
     @AppStorage("stationaryProtocolProfile") private var protocolProfile = StationaryProtocol.can29.rawValue
     private var isRegularWorkload: Bool { ["combined", "rpm_only", "coolant_only", "voltage_only", "standard_expanded", "standard_pid_discovery", "standard_diagnostic_recording", "standard_fault_scan", "standard_fault_context"].contains(workload) }
     var body: some View {
@@ -85,9 +87,11 @@ struct TransportDebugView: View {
                     Picker("Operating state", selection: $operatingState) {
                         Text("Ignition on / engine off").tag("ignition_on_engine_off")
                         Text("Engine running / stationary").tag("stationary_running")
+                        if isOilVerification { Text("Shutdown / settling").tag("shutdown_settling") }
                     }.disabled(model.live?.active == true)
                     Picker("Workload", selection: $workload) {
                         Text("Combined").tag("combined")
+                        Text("Experimental oil level verification").tag("oil_level_verification")
                         Text("Expanded standard OBD").tag("standard_expanded")
                         Text("Fault-context recording").tag("standard_fault_context")
                         Text("Standard diagnostic recording").tag("standard_diagnostic_recording")
@@ -100,6 +104,21 @@ struct TransportDebugView: View {
                         Text("Coolant only").tag("coolant_only")
                         Text("Adapter voltage only").tag("voltage_only")
                     }.disabled(model.live?.active == true)
+                    .onChange(of: workload) { _, _ in
+                        oilIdleCleared = false
+                        if !isOilVerification && operatingState == "shutdown_settling" {
+                            operatingState = "ignition_on_engine_off"
+                        }
+                    }
+                    .onChange(of: operatingState) { _, _ in oilIdleCleared = false }
+                    if isOilVerification {
+                        Text("CAN 29-bit · Start with ignition on and engine off. Capture ends after 75 seconds including setup, or on communication loss. For settling, record the time after shutdown in the notes.").font(.caption)
+                        Text("Oil height, oil volume and ECU measurement validity are unavailable. The 2.9L diagnostic definitions are unverified. Oil temperature is read only if advertised.").font(.caption)
+                        if operatingState == "stationary_running" {
+                            Toggle("Physical oil level and condition established as safe", isOn: $oilIdleCleared)
+                                .disabled(model.live?.active == true)
+                        }
+                    }
                     if isRegularWorkload {
                         Picker("OBD protocol", selection: $protocolProfile) {
                             ForEach(StationaryProtocol.allCases, id: \.rawValue) { profile in
@@ -118,24 +137,35 @@ struct TransportDebugView: View {
                     if workload == "discovery_diagnostic" || workload == "can29_diagnostic" {
                         Text("Record about 2 minutes, then Stop and save. This mode records discovery attempts, adapter CAN status and voltage; RPM/coolant wait for valid support evidence. Keep this app open and the vehicle parked.").font(.caption)
                     }
-                    TextField("Reference tool / reading (optional)", text: $reference)
+                    TextField(isOilVerification ? "Dipstick, extracted mL, elapsed settling time (optional)" : "Reference tool / reading (optional)", text: $reference)
                         .disabled(model.live?.active == true)
                     if workload == "adapter_handoff" {
                         Text("Capture the adapter state after using OBDLink. Leave the scanner powered. This mode sends only three read-only settings queries and saves automatically, normally within a few seconds; its active owner-loop limit is 15 seconds. App reconnection may already change the prior state.").font(.caption)
-                    } else { Text("Explicit Start enables documented adapter setup and read-only OBD requests. Keep parked; each session ends after 10 minutes of elapsed native time when the owner loop runs. Background continuity is unverified.").font(.caption) }
+                    } else if !isOilVerification { Text("Explicit Start enables documented adapter setup and read-only OBD requests. Keep parked; each session ends after 10 minutes of elapsed native time when the owner loop runs. Background continuity is unverified.").font(.caption) }
                     Button(workload == "adapter_handoff" ? "Capture adapter settings" : workload == "standard_fault_scan" ? "Scan fault codes" : "Start stationary recording") {
-                        Task { await model.startLive(operatingState: operatingState, workload: workload, reference: String(reference.prefix(256)), protocolProfile: isRegularWorkload ? protocolProfile : "") }
-                    }.disabled(!parked || model.busy || model.live?.active == true)
+                        Task { await model.startLive(operatingState: operatingState, workload: workload, reference: String(reference.prefix(256)), protocolProfile: isOilVerification ? StationaryProtocol.can29.rawValue : isRegularWorkload ? protocolProfile : "") }
+                    }.disabled(!parked || model.busy || model.live?.active == true || (isOilVerification && operatingState == "stationary_running" && !oilIdleCleared))
                     if let live = model.live {
                         Text("Recorder: \(live.state) · \(live.elapsedMs / 1000) s")
                         LiveDiscoveryStatusView(live: live)
-                        if !live.isDiagnostic && !live.isHandoff {
+                        if live.workload == "oil_level_verification" {
+                            Text("Operating state: \(live.session?.live?.operatingStateTitle ?? "Unknown")")
+                            Text("Reading ages refer to receipt. ECU measurement time is unknown.").font(.caption)
+                            if let hex = live.oilResponseHex, !hex.isEmpty {
+                                Text("Latest adapter reply (hex preview)")
+                                Text(hex).font(.caption.monospaced()).textSelection(.enabled)
+                            }
+                            if live.endReason == "oil_verification_communication_interrupted" {
+                                Text("Communication interrupted. Available evidence was saved.").font(.caption)
+                            }
+                        }
+                        if !live.isDiagnostic && !live.isHandoff && live.workload != "oil_level_verification" {
                             Button("Mark Incident") { Task { await model.markLive() } }
                                 .disabled(model.busy || !live.active)
                         }
                         Button("Stop and save") { Task { await model.stopLive() } }
                             .disabled(model.busy || !live.active)
-                        if !live.isDiagnostic && !live.isHandoff { Text("\(live.incidents.count) manual incident(s). Allow 60 seconds before marking and 120 seconds afterward for a full window.").font(.caption) }
+                        if !live.isDiagnostic && !live.isHandoff && live.workload != "oil_level_verification" { Text("\(live.incidents.count) manual incident(s). Allow 60 seconds before marking and 120 seconds afterward for a full window.").font(.caption) }
                         ForEach(live.readings) { row in
                             VStack(alignment: .leading) {
                                 Text(LiveReadingSelection.title(row.signalId)).font(.caption)

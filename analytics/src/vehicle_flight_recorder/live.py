@@ -1,5 +1,6 @@
 """Schema-2 integrity cross-checks against the independently replayed live report."""
 import base64
+import csv
 from pathlib import Path
 from .session import ValidationError, _decode, _integer, _records
 from .acquisition import fields, require, validate_acquisition
@@ -10,6 +11,11 @@ class LiveEvidence:
         self.directory, self.metadata = Path(directory), metadata
         required = {'session.json', 'observations.jsonl', 'events.jsonl', 'incidents.jsonl', 'raw/transport.jsonl', 'capability.json'}
         actual = {p.relative_to(self.directory).as_posix() for p in self.directory.rglob('*') if p.is_file()}
+        csv_name = 'observations.csv'
+        self.oil_csv = None
+        if metadata['live']['workload'] == 'oil_level_verification' and csv_name in actual:
+            self.oil_csv = self.directory / csv_name
+            actual.remove(csv_name)
         extras = actual-required
         self.incomplete = metadata['state'] != 'complete'
         self.temporary = sorted(extras) if self.incomplete and all(x.startswith('.capability-') and '/' not in x for x in extras) else []
@@ -60,6 +66,26 @@ class LiveEvidence:
         if not self.incomplete:
             require(self.report['state'] == 'disconnected' and self.report['duration_ns']//1000000 == metadata['end_time_unix_ms']-metadata['start_time_unix_ms'], 'live finalization/report mismatch')
 
+    def _validate_oil_csv(self, path):
+        columns = ['timestamp_unix_ms', 'session_id', 'signal_id', 'module', 'value',
+                   'unit', 'quality', 'transaction_id', 'receive_ns', 'measurement_unix_ms']
+        require(not path.is_symlink() and path.stat().st_size <= 4 * 1024 * 1024,
+                'nonlocal or oversized oil CSV')
+        with path.open(newline='', encoding='utf-8') as stream:
+            reader = csv.DictReader(stream)
+            require(reader.fieldnames == columns, 'invalid oil CSV columns')
+            for _, canonical in _records(self.directory / 'observations.jsonl'):
+                row = next(reader, None)
+                require(row is not None and set(row) == set(columns), 'missing or invalid oil CSV row')
+                data = {**canonical, **canonical['provenance']}
+                require(all(row[key] == ('' if data[key] is None else str(data[key]))
+                            for key in columns if key != 'value'), 'oil CSV differs from canonical evidence')
+                try:
+                    require(float(row['value']) == data['value'], 'oil CSV value mismatch')
+                except (ValueError, TypeError) as error:
+                    raise ValidationError('invalid oil CSV value') from error
+            require(next(reader, None) is None, 'extra oil CSV rows')
+
     def observation(self, row):
         allowed = {'schema_version','record_sequence','timestamp_unix_ms','session_id','signal_id','source','value','unit','quality','module','bus','decoder_version','vehicle_pack_version','provenance'}
         require(set(row) == allowed, 'unknown/missing canonical live observation fields')
@@ -81,6 +107,8 @@ class LiveEvidence:
         self.events.append(row)
 
     def finish(self):
+        if self.oil_csv is not None:
+            self._validate_oil_csv(self.oil_csv)
         if not self.incomplete: require(self.seen == set(self.observations), 'canonical export omitted report observations')
         from .automatic import quality
         return dict(runtime_quality=quality(self.metadata,self.report,self.events),capability_report=self.summary, origin=self.metadata['live']['origin'], uncheckpointed_raw_rows=self.tail,

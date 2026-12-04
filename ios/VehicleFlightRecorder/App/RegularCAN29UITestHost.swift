@@ -13,9 +13,9 @@ enum RegularCAN29Fixture {
     static func make(kind: String) throws -> Result {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let root = docs.appendingPathComponent("NativeAcceptance/Regular-\(kind)-\(UUID().uuidString)/Sessions", isDirectory: true)
-        let workload = ["rpm_only", "coolant_only", "voltage_only", "standard_pid_discovery", "standard_fault_scan", "standard_fault_context"].contains(kind) ? kind : "combined"
+        let workload = ["rpm_only", "coolant_only", "voltage_only", "standard_pid_discovery", "standard_fault_scan", "standard_fault_context", "oil_level_verification"].contains(kind) ? kind : "combined"
         let base: Int64 = 1_000_000_000_000, anchor: Int64 = 1_700_000_000_000
-        let session = try GoLiveSession(root: root, operatingState: "stationary_running", workload: workload, reference: "Scripted ordinary CAN29 \(kind); no vehicle/reference measurement", protocolProfile: StationaryProtocol.can29.rawValue, origin: "native-fixture", wallMS: anchor, nativeNS: base)
+        let session = try GoLiveSession(root: root, operatingState: kind == "oil_level_verification" ? "ignition_on_engine_off" : "stationary_running", workload: workload, reference: "Scripted ordinary CAN29 \(kind); no vehicle/reference measurement", protocolProfile: StationaryProtocol.can29.rawValue, origin: "native-fixture", wallMS: anchor, nativeNS: base)
         let core = session.core
         var generation: Int64 = 0
         let metadata = "{\"protocol\":\"com.obdlink\",\"name\":\"Scripted ordinary CAN29 fixture\"}"
@@ -50,6 +50,14 @@ enum RegularCAN29Fixture {
                 case "STPR\r": reply = "34\r>"
                 case "STPBRR\r": reply = "500000\r>"
                 case "STI\r": reply = "STN2255 v5.8.1\r>"
+                case "0100\r" where kind == "oil_level_verification":
+                    reply = "18DAF110 06 41 00 08 12 00 01\r>"
+                case "0140\r" where kind == "oil_level_verification":
+                    reply = "18DAF110 06 41 40 00 00 00 10\r>"
+                case "010C\r" where kind == "oil_level_verification":
+                    reply = "18DAF110 04 41 0C 00 00\r>"
+                case "010F\r": reply = "18DAF110 03 41 0F 45\r>"
+                case "015C\r": reply = "18DAF110 03 41 5C 55\r>"
                 case "0100\r" where kind == "standard_fault_context":
                     reply = "18DAF110 06 41 00 18 18 80 01\r>"
                 case "0120\r" where kind == "standard_fault_context":

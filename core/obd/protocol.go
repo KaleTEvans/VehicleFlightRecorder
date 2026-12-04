@@ -34,6 +34,7 @@ var catalog = []Definition{
 
 const ExpandedWorkload = "standard_expanded"
 const DiagnosticRecordingWorkload = "standard_diagnostic_recording"
+const OilVerificationWorkload = "oil_level_verification"
 const FaultContextWorkload = "standard_fault_context"
 const J1979Reference = "https://www.obdlink.com/obd-apps/obdwiz-app/"
 
@@ -58,6 +59,24 @@ var diagnosticRecordingCatalog = []Definition{
 }
 var expandedMeasurementCatalog = append(Catalog(), expandedCatalog...)
 var liveMeasurementCatalog = append(append([]Definition(nil), expandedMeasurementCatalog...), diagnosticRecordingCatalog...)
+
+func OilVerificationRequest(key string) bool {
+	switch key {
+	case "support", "support20", "support40", "rpm", "coolant", "intake_temperature", "oil_temperature", "adapter_voltage":
+		return true
+	}
+	return false
+}
+
+func (c *Capabilities) ApplyOilVerificationSupport(response Response, tx string) error {
+	var definitions []Definition
+	for _, definition := range liveMeasurementCatalog {
+		if OilVerificationRequest(definition.Key) {
+			definitions = append(definitions, definition)
+		}
+	}
+	return c.applySupport(response, tx, definitions, 0x40)
+}
 
 func FaultContextRequest(key string) bool {
 	switch key {

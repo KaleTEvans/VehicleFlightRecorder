@@ -245,17 +245,19 @@ def _validate_acquisition(path, *, allow_incomplete=False):
         config = report['configuration']
         fields({k:v for k,v in config.items() if k not in {'start_origin','policy_version','startup_sync_version','polling_policy'}}, 'app_version bridge_version reference_note sensor_refresh_rate enhanced_pack maximum_duration_ns minimum_admission_ns session_id origin operating_state workload native_anchor_ns initialization_version selected_protocol connections')
         require(isinstance(config['session_id'], str) and re.fullmatch(r'live-[0-9a-f]{32}', config['session_id']), 'live session identity')
-        require(config['origin'] in ('physical', 'native-fixture', 'scripted-fixture') and config['operating_state'] in ('unknown', 'ignition_on_engine_off', 'stationary_running') and config['workload'] in ('combined', 'rpm_only', 'coolant_only', 'voltage_only', 'standard_expanded', 'standard_pid_discovery', 'standard_diagnostic_recording', 'standard_fault_scan', 'standard_fault_context', 'discovery_diagnostic', 'can29_diagnostic', 'adapter_handoff'), 'live configuration')
+        require(config['origin'] in ('physical', 'native-fixture', 'scripted-fixture') and config['operating_state'] in ('unknown', 'ignition_on_engine_off', 'stationary_running','shutdown_settling') and config['workload'] in ('combined', 'rpm_only', 'coolant_only', 'voltage_only', 'standard_expanded', 'standard_pid_discovery', 'standard_diagnostic_recording', 'standard_fault_scan', 'standard_fault_context','oil_level_verification', 'discovery_diagnostic', 'can29_diagnostic', 'adapter_handoff'), 'live configuration')
         if 'polling_policy' in config:
             require(config['workload'] == 'standard_diagnostic_recording' and
                     config['polling_policy'] == 'prioritize-rpm-speed-1', 'unsupported polling policy')
         diagnostic = config['workload'] in ('discovery_diagnostic','can29_diagnostic')
-        regular = config['workload'] in ('combined','rpm_only','coolant_only','voltage_only','standard_expanded','standard_pid_discovery','standard_diagnostic_recording','standard_fault_scan','standard_fault_context')
+        regular = config['workload'] in ('combined','rpm_only','coolant_only','voltage_only','standard_expanded','standard_pid_discovery','standard_diagnostic_recording','standard_fault_scan','standard_fault_context','oil_level_verification')
         require((regular or (can29 == (config['workload']=='can29_diagnostic'))), 'workload/protocol mismatch')
         init_steps = HANDOFF_INITIALIZATION if handoff else CAN29_INITIALIZATION if can29 else DIAGNOSTIC_INITIALIZATION if diagnostic else INITIALIZATION
         require(config['initialization_version'] == (('obdlink-stp34-diagnostic-1' if diagnostic else 'obdlink-stp34-runtime-1') if can29 else 'obdlink-adapter-handoff-1' if handoff else 'obdlink-stp33-diagnostic-2' if diagnostic else 'obdlink-stp33-runtime-1') and config['selected_protocol'] == ('ISO15765-4-CAN29-500' if can29 else 'unmodified-adapter-state' if handoff else 'ISO15765-4-CAN11-500') and config['app_version'] == '0.1.0' and type(config['bridge_version']) is int and config['bridge_version'] == 1, 'configuration version/protocol')
         automatic = 'start_origin' in config or 'policy_version' in config
-        maximum = 15 if handoff else 600
+        maximum = 15 if handoff else 75 if config['workload'] == 'oil_level_verification' else 600
+        if config['workload'] == 'oil_level_verification':
+            require(can29 and not automatic and config['operating_state'] != 'unknown', 'oil verification configuration')
         if automatic:
             require(config.get('policy_version') == 'rpm-activity-1' and config.get('start_origin') in ('automatic','activity_probe') and config['operating_state']=='unknown' and config['workload']==('combined' if config['start_origin']=='automatic' else 'rpm_only'), 'automatic policy/configuration mismatch')
             maximum = 1800 if config['start_origin']=='automatic' else 300
@@ -279,6 +281,10 @@ def _validate_acquisition(path, *, allow_incomplete=False):
     expanded = live and config['workload'] == 'standard_expanded'
     diagnostic_recording = live and config['workload'] == 'standard_diagnostic_recording'
     fault_context = live and config['workload'] == 'standard_fault_context'
+    oil_verification = live and config['workload'] == 'oil_level_verification'
+    oil_schedule = {'support': (60, 0), 'support20': (60, 0), 'support40': (60, 0),
+                    'rpm': (5, 1), 'oil_temperature': (10, 2), 'coolant': (15, 3),
+                    'intake_temperature': (15, 4), 'adapter_voltage': (30, 5)}
     discovery = live and config['workload'] == 'standard_pid_discovery'
     fault_scan = live and config['workload'] == 'standard_fault_scan'
     require(fault_scan or "fault_results" not in report, "unexpected fault scan evidence")
@@ -305,7 +311,7 @@ def _validate_acquisition(path, *, allow_incomplete=False):
     require(schedule, "empty schedule")
     if live:
         require(list(schedule)[:len(init_steps)] == list(init_steps), 'missing/reordered initialization configuration')
-        selected = set(schedule)-set(init_steps) if discovery or fault_scan else {'combined': {'support', 'rpm', 'coolant', 'adapter_voltage'}, 'standard_expanded': {'support','rpm','coolant','adapter_voltage'} | set(EXPANDED_SCHEDULE), 'standard_diagnostic_recording': {'support','rpm','coolant','adapter_voltage'} | set(DIAGNOSTIC_RECORDING_SCHEDULE), 'standard_fault_context': set(FAULT_CONTEXT_SCHEDULE), 'rpm_only': {'support', 'rpm'}, 'coolant_only': {'support', 'coolant'}, 'voltage_only': {'adapter_voltage'}, 'discovery_diagnostic': {'support', 'rpm', 'coolant', 'adapter_voltage', 'can_status'}, 'can29_diagnostic': {'support','rpm','coolant','adapter_voltage','can_status'}, 'adapter_handoff': set()}[config['workload']]
+        selected = set(schedule)-set(init_steps) if discovery or fault_scan else {'combined': {'support', 'rpm', 'coolant', 'adapter_voltage'}, 'standard_expanded': {'support','rpm','coolant','adapter_voltage'} | set(EXPANDED_SCHEDULE), 'standard_diagnostic_recording': {'support','rpm','coolant','adapter_voltage'} | set(DIAGNOSTIC_RECORDING_SCHEDULE), 'standard_fault_context': set(FAULT_CONTEXT_SCHEDULE), 'oil_level_verification': set(oil_schedule), 'rpm_only': {'support', 'rpm'}, 'coolant_only': {'support', 'coolant'}, 'voltage_only': {'adapter_voltage'}, 'discovery_diagnostic': {'support', 'rpm', 'coolant', 'adapter_voltage', 'can_status'}, 'can29_diagnostic': {'support','rpm','coolant','adapter_voltage','can_status'}, 'adapter_handoff': set()}[config['workload']]
         require(set(schedule)-set(init_steps) == selected, 'workload/configuration mismatch')
         require(all(schedule[k] == dict(key=k, interval_ns=60*10**9, timeout_ns=2*10**9, priority=0) for k in init_steps), 'initialization schedule')
         if discovery or fault_scan:
@@ -316,7 +322,9 @@ def _validate_acquisition(path, *, allow_incomplete=False):
         for key in () if discovery or fault_scan else selected:
             intervals = {'support': (15 if diagnostic else 60, 0), 'rpm': (2, 1),
                          'coolant': (5, 2), 'adapter_voltage': (5, 3), 'can_status': (15, 4)}
-            if fault_context:
+            if oil_verification:
+                seconds, priority = oil_schedule[key]
+            elif fault_context:
                 seconds, priority = FAULT_CONTEXT_SCHEDULE[key]
             else:
                 seconds, priority = (intervals | (DIAGNOSTIC_RECORDING_SCHEDULE if diagnostic_recording else EXPANDED_SCHEDULE))[key]
@@ -539,7 +547,7 @@ def _validate_acquisition(path, *, allow_incomplete=False):
     for cap in report['capabilities']:
         fields(cap, "ecu key state advertised observed evidence_transaction")
         pair = (cap['ecu'], cap['key'])
-        require(pair not in capability_keys and (cap['key'] in {'rpm','coolant','adapter_voltage'} or (expanded and cap['key'] in EXPANDED_SCHEDULE) or (diagnostic_recording and cap['key'] in DIAGNOSTIC_RECORDING_SCHEDULE) or (fault_context and cap['key'] in FAULT_CONTEXT_SCHEDULE)) and (cap['ecu'] == 'adapter' or response_id(cap['ecu'],can29) == cap['ecu']), "invalid/duplicate capability")
+        require(pair not in capability_keys and (cap['key'] in {'rpm','coolant','adapter_voltage'} or (expanded and cap['key'] in EXPANDED_SCHEDULE) or (diagnostic_recording and cap['key'] in DIAGNOSTIC_RECORDING_SCHEDULE) or (fault_context and cap['key'] in FAULT_CONTEXT_SCHEDULE) or (oil_verification and cap['key'] in oil_schedule)) and (cap['ecu'] == 'adapter' or response_id(cap['ecu'],can29) == cap['ecu']), "invalid/duplicate capability")
         require(cap['state'] in {'unknown', 'advertised', 'observed', 'unsupported', 'unavailable'} and type(cap['observed']) is bool and (cap['advertised'] is None or type(cap['advertised']) is bool), "invalid capability state")
         evidence = txs.get(cap['evidence_transaction'])
         require(evidence is not None and evidence['generation'] == generation and (evidence['key'] == cap['key'] or evidence['key'] in SUPPORT_BLOCKS), "capability cache crosses generation/configuration")

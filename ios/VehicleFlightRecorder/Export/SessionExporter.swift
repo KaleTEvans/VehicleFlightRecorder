@@ -27,7 +27,8 @@ enum SessionExporter {
                 total += size
             }
         }
-        let files: [String]
+        var derivedCSV: Data?
+        var files: [String]
         if let bundleFiles {
             guard !bundleFiles.isEmpty, bundleFiles.count <= 20_000, Set(bundleFiles).count == bundleFiles.count else {
                 throw VehicleTransportError.failed("Invalid evidence bundle population")
@@ -44,6 +45,13 @@ enum SessionExporter {
             }
             let extra = version == 2 ? ["capability.json"] : []
             try preflight(extra); files = Self.files + extra
+            let live = metadata?["live"] as? [String: Any]
+            if live?["workload"] as? String == "oil_level_verification" {
+                let csv = try oilObservationCSV(directory: root)
+                derivedCSV = csv
+                total += UInt64(csv.count)
+                files.append("observations.csv")
+            }
         }
         let overhead = files.reduce(UInt64(22)) { $0 + UInt64(76 + 2 * $1.utf8.count) }
         guard total + overhead <= maximumArchiveBytes else { throw VehicleTransportError.failed("Evidence bundle exceeds the 128 MiB ZIP limit; originals are preserved") }
@@ -51,7 +59,12 @@ enum SessionExporter {
         var central = Data()
         for name in files {
             let file = root.appendingPathComponent(name)
-            let contents = try Data(contentsOf: file, options: .mappedIfSafe)
+            let contents: Data
+            if name == "observations.csv", let derivedCSV {
+                contents = derivedCSV
+            } else {
+                contents = try Data(contentsOf: file, options: .mappedIfSafe)
+            }
             guard UInt64(contents.count) <= maximumArchiveBytes, UInt64(data.count + contents.count) <= maximumArchiveBytes + 4096 else {
                 throw BridgeFailure(category: "resource_limit", operation: "archive", detail: "Evidence grew beyond export limit")
             }
@@ -80,6 +93,27 @@ enum SessionExporter {
         try data.write(to: destination, options: .atomic)
         return destination
     }
+    private static func oilObservationCSV(directory: URL) throws -> Data {
+        let keys = ["timestamp_unix_ms", "session_id", "signal_id", "module", "value", "unit",
+                    "quality"]
+        let provenanceKeys = ["transaction_id", "receive_ns", "measurement_unix_ms"]
+        var csv = (keys + provenanceKeys).joined(separator: ",") + "\r\n"
+        let observations = try Data(contentsOf: directory.appendingPathComponent("observations.jsonl"))
+        func quote(_ value: Any?) -> String {
+            guard let value, !(value is NSNull) else { return "" }
+            return "\"" + String(describing: value).replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        for line in observations.split(separator: 10) {
+            guard let row = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else {
+                throw VehicleTransportError.failed("Invalid oil verification observation")
+            }
+            let provenance = row["provenance"] as? [String: Any]
+            csv += (keys.map { quote(row[$0]) } + provenanceKeys.map { quote(provenance?[$0]) })
+                .joined(separator: ",") + "\r\n"
+        }
+        return Data(csv.utf8)
+    }
+
     // Call on the transport executor only after monitoring and recording stop.
     // Original bytes (including incomplete evidence) are copied, never repaired.
     static func automationBundle(documents: URL, output: URL) throws -> URL {

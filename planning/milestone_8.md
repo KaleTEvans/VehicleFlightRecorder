@@ -147,6 +147,10 @@ mock values or switch an active drive's meaning without recording that transitio
 
 ### 4. Add a narrow, read-only enhanced command/decoder path
 
+The [2017 Giulia Quadrifoglio oil diagnostics](../vehicle-packs/alfa-giulia-qv-2017/oil-diagnostics.md)
+record the tested oil-height and volume identifiers, byte scaling, responders
+and evidence limits for future pack integration.
+
 Extend the M6 command allowlist and transaction machinery using only verified
 requests. Pack data is not an unrestricted arbitrary-byte terminal: validate
 service/operation, destination, response ownership, lengths, applicability and
